@@ -867,6 +867,16 @@ def test_driver_verdict_fields_are_preserved_and_surfaced_additively():
         "ok": True,
         "action": "click",
         "verdict": {"decision": "verify_fresh_state"},
+        # Jarvis security-review.md §2.2 Regel 6 marker (local-only patch,
+        # not upstream -- tools/computer_use/level4_hook.py). No
+        # verified/effect on this bare result, so unconfirmed by design.
+        "level4_verification": {
+            "status": "unconfirmed",
+            "detail": (
+                "cua-driver verdict does not confirm the effect "
+                "(verified=None, effect=None)"
+            ),
+        },
     }
 
 

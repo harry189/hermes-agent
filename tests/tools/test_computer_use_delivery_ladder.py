@@ -169,6 +169,16 @@ def test_text_response_surfaces_fields_additively():
         "ok": True,
         "action": "click",
         "verdict": {"decision": "verify_fresh_state"},
+        # Jarvis security-review.md §2.2 Regel 6 marker (local-only patch,
+        # not upstream -- tools/computer_use/level4_hook.py). No
+        # verified/effect on this bare result, so unconfirmed by design.
+        "level4_verification": {
+            "status": "unconfirmed",
+            "detail": (
+                "cua-driver verdict does not confirm the effect "
+                "(verified=None, effect=None)"
+            ),
+        },
     }
     for k in ("effect", "escalation", "code", "verified", "path", "degraded", "delivery_mode"):
         assert k not in payload2

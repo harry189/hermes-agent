@@ -608,6 +608,32 @@ def handle_computer_use(args: Dict[str, Any], **kwargs) -> Any:
                     "If a Python dependency is missing, the error above shows the exact install command.",
         })
 
+    # Jarvis R-007 / security-review.md §2.2 Regel 1 (local-only patch, not
+    # upstream -- see tools/computer_use/level4_hook.py): admin/UAC/
+    # password-manager targets and elevated processes are blocked here,
+    # independent of the cua-driver capability manifest. Allowlisted (only
+    # the real CuaDriverBackend), not denylisted: the test suite has many
+    # ad hoc backend doubles (_NoopBackend, per-test _RecordingBackend
+    # classes, ...) that perform no real host interaction at all, so
+    # gating any of them protects nothing and would fail-closed every
+    # pre-existing test that dispatches an input action without also
+    # faking a sticky-target pid for a concern the test isn't about.
+    from tools.computer_use.cua_backend import CuaDriverBackend
+    if action in _INPUT_ACTIONS and isinstance(backend, CuaDriverBackend):
+        from tools.computer_use.level4_hook import (
+            Level4Blocked, Level4HookUnavailable, check_input_action,
+        )
+        try:
+            check_input_action(action, getattr(backend, "_active_pid", None))
+        except (Level4Blocked, Level4HookUnavailable) as e:
+            logger.warning("computer_use %s blocked by Level-4 guard: %s", action, e)
+            return json.dumps({
+                "ok": False,
+                "action": action,
+                "code": "level4_blocked",
+                "error": str(e),
+            })
+
     try:
         with _backend_lock:
             call_lock = _backend_call_locks.setdefault(session_id, threading.RLock())
@@ -1032,6 +1058,14 @@ def _action_payload(res: ActionResult) -> Dict[str, Any]:
     if res.meta:
         payload["meta"] = res.meta
     payload["verdict"] = _classify_action_result(res)
+    # Jarvis security-review.md §2.2 Regel 6 (local-only patch, not upstream
+    # -- see tools/computer_use/level4_hook.py): explicit, stricter-than-
+    # vendor CONFIRMED/CONTRADICTED/UNCONFIRMED marker. Additive only --
+    # never changes `ok`/`verdict` above, which already carry cua-driver's
+    # own verify -> escalate ladder.
+    if res.action in _INPUT_ACTIONS:
+        from tools.computer_use.level4_hook import driver_verdict_status
+        payload["level4_verification"] = driver_verdict_status(res)
     return payload
 
 
