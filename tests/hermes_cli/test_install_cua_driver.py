@@ -1294,10 +1294,13 @@ class TestWindowsAutostartRepair:
         )
 
     @pytest.mark.windows_only
-    def test_autostart_repair_quotes_username_space_path_via_file_path(self):
-        """``windows_only``: same early return off Windows — the elevated
-        PowerShell command string is only built on a real Windows host.
-        """
+    def test_missing_task_never_elevates_reports_owner_approval_required(self):
+        """``windows_only``: Regel 7 / JARVIS issue #66 — a missing scheduled
+        task must never trigger an elevated ``-Verb RunAs`` PowerShell
+        process. The function discloses an ``OwnerApprovalRequired`` block
+        and returns False instead (replaces the old
+        ``test_autostart_repair_quotes_username_space_path_via_file_path``,
+        which asserted the now-removed auto-elevation behavior)."""
         from hermes_cli import tools_config
 
         calls = []
@@ -1309,32 +1312,58 @@ class TestWindowsAutostartRepair:
         def fake_which(name: str):
             if name == "cua-driver":
                 return driver
-            if name == "powershell":
-                return r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
             return None
 
         def fake_run(cmd, **kwargs):
             calls.append((cmd, kwargs))
             if cmd[0] == "schtasks.exe":
                 return SimpleNamespace(returncode=1)
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
+            raise AssertionError(f"unexpected subprocess call: {cmd!r}")
+
+        disclosed = []
 
         with patch.object(tools_config.shutil, "which", side_effect=fake_which), \
              patch("subprocess.run", side_effect=fake_run), \
-             patch.object(tools_config, "_print_warning"), \
+             patch.object(tools_config, "_print_owner_approval_required",
+                          side_effect=disclosed.append), \
              patch.object(tools_config, "_print_info"):
             ok = tools_config._repair_cua_driver_autostart_windows(
                 "cua-driver", verbose=False
             )
 
-        assert ok is True
-        ps_calls = [cmd for cmd, _kwargs in calls if cmd[0].endswith("powershell.exe")]
-        assert len(ps_calls) == 1
-        ps_command = ps_calls[0][-1]
-        assert "-FilePath $exe" in ps_command
-        assert "-ArgumentList @('autostart','enable')" in ps_command
-        assert f"$exe = '{driver}'" in ps_command
-        assert f"& {driver}" not in ps_command
+        assert ok is False
+        # schtasks probe is the only subprocess call — no elevation attempt.
+        assert [cmd[0] for cmd, _kwargs in calls] == ["schtasks.exe"]
+
+        assert len(disclosed) == 1
+        action = disclosed[0]
+        assert action.admin_required is True
+        assert driver in action.command
+        assert "autostart enable" in action.command
+        assert "RunAs" not in action.command
+        assert "elevated" in action.purpose.lower()
+
+    @pytest.mark.windows_only
+    def test_missing_binary_reports_no_owner_approval(self):
+        """No approval to request if cua-driver itself isn't even
+        resolvable yet — there's no command to disclose."""
+        from hermes_cli import tools_config
+
+        def fake_which(name: str):
+            return None
+
+        def fake_run(cmd, **kwargs):
+            return SimpleNamespace(returncode=1)
+
+        with patch.object(tools_config.shutil, "which", side_effect=fake_which), \
+             patch("subprocess.run", side_effect=fake_run), \
+             patch.object(tools_config, "_print_owner_approval_required") as disclose:
+            ok = tools_config._repair_cua_driver_autostart_windows(
+                "cua-driver", verbose=False
+            )
+
+        assert ok is False
+        disclose.assert_not_called()
 
 
 class TestCuaVersionSummary:

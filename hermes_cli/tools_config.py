@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
@@ -1405,9 +1406,35 @@ def _clear_stale_cua_install_lock() -> None:
         logger.debug("stale cua install lock check failed: %s", e)
 
 
-def _ps_single_quote(value: str) -> str:
-    """Return a PowerShell single-quoted string literal."""
-    return "'" + value.replace("'", "''") + "'"
+@dataclass(frozen=True)
+class OwnerApprovalRequired:
+    """Regel 7 disclosure (security-review.md SS2.2 "NO-AUTONOMOUS-ELEVATION",
+    JARVIS issue #66 -- follow-up to #64/B-10) for an operation that would
+    need elevated Windows rights. Never auto-approved: the caller prints this
+    for the owner and the operation is skipped rather than escalated via
+    ``-Verb RunAs``. Field shape mirrors JARVIS's own
+    ``scripts/host_state/install.py:ManualActionRequired`` so the disclosure
+    looks the same regardless of which repo produced it."""
+
+    purpose: str
+    component: str
+    command: str
+    admin_required: bool
+    change_description: str
+    verify_description: str
+
+
+def _print_owner_approval_required(action: "OwnerApprovalRequired") -> None:
+    _print_warning(
+        "    OWNER_APPROVAL_REQUIRED -- this needs elevated rights and was "
+        "NOT performed automatically (Regel 7):"
+    )
+    _print_info(f"      Purpose:   {action.purpose}")
+    _print_info(f"      Component: {action.component}")
+    _print_info(f"      Command:   {action.command}")
+    _print_info(f"      Admin:     {'yes' if action.admin_required else 'no'}")
+    _print_info(f"      Change:    {action.change_description}")
+    _print_info(f"      Verify:    {action.verify_description}")
 
 
 def _cua_driver_autostart_registered_windows() -> bool:
@@ -1429,66 +1456,59 @@ def _cua_driver_autostart_registered_windows() -> bool:
 
 
 def _repair_cua_driver_autostart_windows(driver_cmd: str, *, verbose: bool) -> bool:
-    """Best-effort repair for Windows installer autostart quoting failures.
+    """Detect a missing Windows autostart registration and disclose it --
+    never repair it automatically.
 
     Older install.ps1 builds invoked
     ``& C:\\Users\\Name With Spaces\\...\\cua-driver`` from an elevated
-    PowerShell command string, which PowerShell split at the first space. If
-    the installer left the scheduled task missing, retry by
-    launching the resolved binary through Start-Process's structured
-    ``-FilePath`` / ``-ArgumentList`` parameters instead of interpolating a
-    path into a command string.
+    PowerShell command string, which PowerShell split at the first space,
+    leaving the ``cua-driver-serve`` scheduled task unregistered. Registering
+    it needs admin rights (Task Scheduler).
+
+    Regel 7 (security-review.md SS2.2 "NO-AUTONOMOUS-ELEVATION", JARVIS issue
+    #66, following the #64/B-10 finding that this exact function used to
+    silently re-create an elevated autostart daemon via
+    ``Start-Process -Verb RunAs``): this function no longer launches any
+    elevated process. It only prints an ``OwnerApprovalRequired`` disclosure
+    with the exact command the owner can run from an elevated shell
+    themselves, and returns ``False`` -- same as any other "not repaired"
+    outcome already handled by both callers.
     """
     if sys.platform != "win32":
         return True
     if _cua_driver_autostart_registered_windows():
         return True
 
-    import subprocess
-
     binary = shutil.which(driver_cmd)
     if not binary:
         return False
 
-    ps = shutil.which("powershell") or shutil.which("powershell.exe") or "powershell"
-    ps_cmd = (
-        f"$exe = {_ps_single_quote(binary)}; "
-        "$proc = Start-Process -FilePath $exe "
-        "-ArgumentList @('autostart','enable') "
-        "-Verb RunAs -Wait -PassThru -ErrorAction Stop; "
-        "exit $proc.ExitCode"
-    )
-
     if verbose:
-        _print_info("    Registering cua-driver auto-start...")
+        _print_info("    cua-driver auto-start is not registered.")
     else:
-        _print_info("    Repairing cua-driver auto-start registration...")
+        _print_info("    cua-driver auto-start registration is missing.")
 
-    try:
-        result = subprocess.run(
-            [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=300,
-            env=_cua_driver_env(),
+    _print_owner_approval_required(
+        OwnerApprovalRequired(
+            purpose=(
+                "cua-driver's Windows autostart (scheduled task "
+                "'cua-driver-serve') is missing and registering it needs "
+                "elevated Task Scheduler rights."
+            ),
+            component="cua-driver.exe autostart enable",
+            command=f'"{binary}" autostart enable',
+            admin_required=True,
+            change_description=(
+                "Registers the 'cua-driver-serve' Scheduled Task so "
+                "cua-driver starts automatically at logon."
+            ),
+            verify_description=(
+                "Re-run `hermes computer-use install` or `hermes doctor "
+                "--fix` afterwards; success shows the autostart check as "
+                "already satisfied."
+            ),
         )
-    except subprocess.TimeoutExpired:
-        _print_warning("    cua-driver autostart registration timed out.")
-        return False
-    except Exception as exc:
-        _print_warning(f"    cua-driver autostart registration failed: {exc}")
-        return False
-
-    if result.returncode == 0:
-        return True
-
-    tail = (result.stderr or result.stdout or "").strip().splitlines()[-3:]
-    _print_warning("    cua-driver autostart registration failed.")
-    for line in tail:
-        _print_info(f"      {line[:200]}")
-    _print_info("    From an elevated shell, run: cua-driver autostart enable")
+    )
     return False
 
 
