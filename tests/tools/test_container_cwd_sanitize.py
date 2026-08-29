@@ -36,6 +36,29 @@ class TestIsUnusableContainerCwd:
             {"docker", "singularity", "modal", "daytona", "vercel_sandbox"}
         )
 
+    def test_non_c_drive_windows_path_rejected(self):
+        # #114: _HOST_CWD_PREFIXES only ever listed "C:\\"/"C:/", so a Windows
+        # install rooted on any other drive (G:, D:, ...) sailed straight
+        # through unremapped and reached `docker run -w G:\...` (exit 125).
+        assert tt._is_unusable_container_cwd(r"G:\AI\Dev\JarvisWorkspace\Jarvis-claude") is True
+        assert tt._is_unusable_container_cwd("D:/projects/app") is True
+
+    def test_windows_path_rejected_even_when_os_path_isabs_would_say_true(self):
+        # #114: the previous check fell back to `not os.path.isabs(cwd)`,
+        # which reflects the HOST os.path module. On a native Windows Hermes
+        # install (ntpath), a Windows drive path IS "absolute", so that
+        # fallback silently accepted it. A container's cwd must be POSIX
+        # absolute (starts with "/") regardless of the host OS.
+        assert tt._is_unusable_container_cwd(r"Z:\some\path") is True
+
+    def test_posix_absolute_container_path_accepted(self):
+        assert tt._is_unusable_container_cwd("/workspace") is False
+        assert tt._is_unusable_container_cwd("/root") is False
+
+    def test_relative_path_rejected(self):
+        assert tt._is_unusable_container_cwd(".") is True
+        assert tt._is_unusable_container_cwd("src/") is True
+
 
 class TestOverrideCwdSanitizedAtCallSite:
     """E2E pin: a per-task cwd OVERRIDE that is a host path must NOT reach the
@@ -112,6 +135,17 @@ class TestOverrideCwdSanitizedAtCallSite:
         # RL/benchmark envs set an in-container path; it must pass through.
         cwd = self._run_and_capture_cwd(monkeypatch, "/workspace/task42")
         assert cwd == "/workspace/task42"
+
+    def test_non_c_drive_windows_override_does_not_reach_container(self, monkeypatch):
+        # #114: the real-world failure -- Hermes launched from G:\... on a
+        # native Windows install, gateway/TUI registers that as the session's
+        # cwd override, and it used to reach `docker run -w G:\...` (exit 125)
+        # because only C:\ was ever recognized as a host prefix.
+        cwd = self._run_and_capture_cwd(monkeypatch, r"G:\AI\Dev\JarvisWorkspace\Jarvis-claude")
+        assert cwd == "/root", (
+            f"Host-path cwd override leaked to the container builder: {cwd!r}. "
+            "It must be sanitized back to config['cwd']."
+        )
 
 
 class TestFileOpsCwdSanitizedAtCallSite:

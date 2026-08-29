@@ -1486,10 +1486,13 @@ def _safe_getcwd() -> str:
 
 
 # Path prefixes that identify a *host* working directory which cannot exist
-# inside a container sandbox. Covers POSIX user dirs and Windows drive paths
-# (``C:\Users\...`` / ``C:/Users/...``) — the latter is how a Windows host's
-# cwd looks when it leaks toward a Linux container's ``-w`` flag.
-_HOST_CWD_PREFIXES = ("/Users/", "/home/", "C:\\", "C:/")
+# inside a container sandbox. Covers POSIX user dirs; Windows drive paths
+# (any letter, e.g. ``C:\Users\...`` / ``G:/AI/...``) are caught below by
+# _WINDOWS_DRIVE_PATH_RE instead of a hardcoded, single-drive prefix list —
+# a Windows host's cwd can leak toward a Linux container's ``-w`` flag from
+# any drive, not just C:.
+_HOST_CWD_PREFIXES = ("/Users/", "/home/")
+_WINDOWS_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
 _CONTAINER_BACKENDS = frozenset({"docker", "singularity", "modal", "daytona", "vercel_sandbox"})
 
@@ -1498,19 +1501,29 @@ def _is_unusable_container_cwd(cwd: str) -> bool:
     """Return True if *cwd* is a host/relative path that won't work as the
     working directory inside a container sandbox.
 
-    A container's cwd must be an absolute path that exists *inside* the
-    sandbox (e.g. ``/workspace`` or ``/root``). A host path (``/home/user``,
-    ``C:\\Users\\me``) or a relative path (``.``, ``src/``) is meaningless to
-    ``docker run -w`` and makes the container fail to start (exit 125).
+    A container's cwd must be a POSIX absolute path that exists *inside* the
+    sandbox (e.g. ``/workspace`` or ``/root``) — containers are Linux
+    regardless of the Hermes host OS. A host path (``/home/user``,
+    ``C:\\Users\\me``, ``G:\\AI\\...``) or a relative path (``.``, ``src/``)
+    is meaningless to ``docker run -w`` and makes the container fail to start
+    (exit 125).
+
+    Deliberately does NOT use ``os.path.isabs()`` to decide "is this already
+    a valid container path": that reflects the HOST's ``os.path`` module
+    (``ntpath`` on a native Windows Hermes install), under which a Windows
+    drive path like ``G:\\AI\\...`` is "absolute" even though it is
+    meaningless inside a Linux container (#114 — this previously let any
+    non-``C:`` Windows drive path, and in fact any Windows path at all on a
+    native-Windows install, sail through unremapped). A container-native
+    absolute path always starts with ``/``; anything else is unusable.
     """
     if not cwd:
         return False
     if any(cwd.startswith(p) for p in _HOST_CWD_PREFIXES):
         return True
-    # Relative paths (".", "src/") can't be a container workdir either. Windows
-    # drive paths are absolute on Windows but os.path.isabs() is False on a
-    # POSIX host, so they're already caught by the prefix check above.
-    if not os.path.isabs(cwd):
+    if _WINDOWS_DRIVE_PATH_RE.match(cwd):
+        return True
+    if not cwd.startswith("/"):
         return True
     return False
 
